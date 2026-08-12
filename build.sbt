@@ -699,6 +699,9 @@ lazy val storage = (project in file("storage"))
       // is not compatible with 3.3.2.
       "org.apache.hadoop" % "hadoop-aws" % hadoopVersion % "provided",
 
+      // Only needed at runtime when delta.enableFastGCSListFrom is enabled (GCSLogStoreUtil).
+      "com.google.cloud" % "google-cloud-storage" % "2.61.0" % "provided",
+
       // Test Deps
       "org.scalatest" %% "scalatest" % scalaTestVersion % "test",
     ),
