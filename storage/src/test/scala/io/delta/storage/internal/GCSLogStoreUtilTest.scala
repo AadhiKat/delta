@@ -51,4 +51,12 @@ class GCSLogStoreUtilTest extends AnyFunSuite {
       GCSLogStoreUtil.gcsListFromArray(relative, relative.getParent)
     }
   }
+
+  test("bounded/filtered overload keeps the non-gs guard") {
+    val p = new Path("s3a://bucket/_delta_log/x.json")
+    assertThrows[UnsupportedOperationException] {
+      GCSLogStoreUtil.gcsListFromArray(
+        p, p.getParent, "00000000000000000020.json", "tbl/_delta_log/*.json")
+    }
+  }
 }

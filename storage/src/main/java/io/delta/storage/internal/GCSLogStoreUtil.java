@@ -66,13 +66,37 @@ public final class GCSLogStoreUtil {
     public static FileStatus[] gcsListFromArray(
             Path resolvedPath,
             Path parentPath) throws IOException {
+        return gcsListFromArray(resolvedPath, parentPath, null, null);
+    }
+
+    /**
+     * Bounded/filtered variant exposing GCS's other two server-side list parameters.
+     *
+     * @param endName exclusive upper bound as a sibling file name within parentPath
+     *                (GCS endOffset); null = unbounded. Use when the caller knows the
+     *                last version it needs — avoids transferring the tail past it.
+     * @param matchGlob server-side glob on object names relative to the bucket root
+     *                  (GCS matchGlob, e.g. dirKey + "*.json"); null = no filtering.
+     *                  CAUTION: callers own pattern completeness. Delta consumes
+     *                  .json, .crc, checkpoint parquet AND compacted files from log
+     *                  listings (e.g. SnapshotManagement tracks the latest checksum
+     *                  file from listings) — an over-narrow glob silently changes
+     *                  behavior rather than failing. Neither parameter has an S3
+     *                  analog (ListObjectsV2 has no end bound and no pattern filter).
+     */
+    public static FileStatus[] gcsListFromArray(
+            Path resolvedPath,
+            Path parentPath,
+            String endName,
+            String matchGlob) throws IOException {
         final URI uri = resolvedPath.toUri();
         if (!"gs".equalsIgnoreCase(uri.getScheme()) || uri.getAuthority() == null) {
             throw new UnsupportedOperationException(
                 "The fast GCS list path (delta.enableFastGCSListFrom) requires an absolute " +
                     "gs://bucket/path URI. Got: " + resolvedPath);
         }
-        return gcsListFrom(getStorage(), uri.getAuthority(), resolvedPath, parentPath);
+        return gcsListFrom(
+            getStorage(), uri.getAuthority(), resolvedPath, parentPath, endName, matchGlob);
     }
 
     /**
@@ -82,23 +106,32 @@ public final class GCSLogStoreUtil {
             Storage storage,
             String bucket,
             Path resolvedPath,
-            Path parentPath) throws IOException {
+            Path parentPath,
+            String endName,
+            String matchGlob) throws IOException {
         String dirKey = pathToKey(parentPath);
         if (!dirKey.isEmpty() && !dirKey.endsWith("/")) {
             dirKey = dirKey + "/";
         }
+        final List<Storage.BlobListOption> options = new ArrayList<>();
+        options.add(Storage.BlobListOption.prefix(dirKey));
+        options.add(Storage.BlobListOption.startOffset(pathToKey(resolvedPath)));
+        // Delimiter listing: only direct children come back; subdirectories appear
+        // as directory pseudo-blobs — the same shape FileSystem.listStatus produces.
+        // (matchGlob is only compatible with an unset or "/" delimiter, so this holds.)
+        options.add(Storage.BlobListOption.currentDirectory());
+        options.add(Storage.BlobListOption.fields(
+            Storage.BlobField.NAME, Storage.BlobField.SIZE, Storage.BlobField.UPDATED));
+        if (endName != null) {
+            options.add(Storage.BlobListOption.endOffset(dirKey + endName));
+        }
+        if (matchGlob != null) {
+            options.add(Storage.BlobListOption.matchGlob(matchGlob));
+        }
         final Iterable<Blob> blobs;
         try {
-            blobs = storage.list(
-                bucket,
-                Storage.BlobListOption.prefix(dirKey),
-                Storage.BlobListOption.startOffset(pathToKey(resolvedPath)),
-                // Delimiter listing: only direct children come back; subdirectories appear
-                // as directory pseudo-blobs — the same shape FileSystem.listStatus produces.
-                Storage.BlobListOption.currentDirectory(),
-                Storage.BlobListOption.fields(
-                    Storage.BlobField.NAME, Storage.BlobField.SIZE, Storage.BlobField.UPDATED)
-            ).iterateAll();
+            blobs = storage.list(bucket, options.toArray(new Storage.BlobListOption[0]))
+                .iterateAll();
         } catch (com.google.cloud.storage.StorageException e) {
             throw new IOException(
                 String.format("Failed to list gs://%s/%s", bucket, dirKey), e);
